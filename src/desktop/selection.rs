@@ -1,6 +1,16 @@
-use std::{cell::RefCell, collections::BTreeSet, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    path::{Component, Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
-use gpui::{Bounds, Pixels, Point, Render, Window, div, point, prelude::*, px, rgb, size};
+use gpui::{
+    Bounds, ObjectFit, Pixels, Point, Render, RenderImage, Window, div, img, point, prelude::*, px,
+    rgb, size,
+};
 
 use super::theme::DesktopStyle;
 
@@ -79,33 +89,193 @@ impl Marquee {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct DragFiles(pub Rc<RefCell<Vec<(PathBuf, bool)>>>);
+pub(crate) struct DragFiles {
+    pub(crate) items: Rc<RefCell<Vec<(PathBuf, bool)>>>,
+    pub(crate) hover_tab: Rc<Cell<Option<(usize, Instant)>>>,
+}
 
-pub(crate) struct FileDragPreview(pub usize);
+impl DragFiles {
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.items
+            .borrow()
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+}
+
+pub(crate) struct DragPreviewItem {
+    pub(crate) entry: file_engine::Entry,
+    pub(crate) thumbnail: Option<Arc<RenderImage>>,
+}
+
+pub(crate) struct FileDragPreview {
+    pub(crate) items: Vec<DragPreviewItem>,
+    pub(crate) count: usize,
+    pub(crate) offset: Point<Pixels>,
+}
 
 impl Render for FileDragPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
         let style = cx.global::<DesktopStyle>();
-        div()
-            .px_3()
-            .py_2()
-            .rounded(px(5.))
-            .bg(rgb(style.rail))
-            .border_1()
-            .border_color(rgb(style.accent))
-            .text_color(rgb(style.ink))
-            .text_size(px(12.))
-            .child(format!(
-                "{} {}",
-                self.0,
-                if self.0 == 1 { "item" } else { "items" }
-            ))
+        let pointer = window.mouse_position();
+        let viewport = window.viewport_size();
+        let height = px(16.
+            + self.items.len() as f32 * 34.
+            + if self.count > self.items.len() {
+                18.
+            } else {
+                0.
+            });
+        let x = if pointer.x + px(224.) > viewport.width {
+            px(-224.)
+        } else {
+            px(12.)
+        };
+        let y = if pointer.y + height + px(14.) > viewport.height {
+            -height - px(14.)
+        } else {
+            px(14.)
+        };
+        div().relative().child(
+            div()
+                .relative()
+                .left(self.offset.x + x)
+                .top(self.offset.y + y)
+                .w(px(212.))
+                .p_1p5()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(rgb(style.line))
+                .bg(rgb(style.rail))
+                .shadow_lg()
+                .text_color(rgb(style.ink))
+                .text_size(px(12.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(self.items.iter().map(|item| {
+                    let visual = if let Some(thumbnail) = &item.thumbnail {
+                        img(thumbnail.clone())
+                            .size(px(26.))
+                            .object_fit(ObjectFit::Contain)
+                            .flex_none()
+                            .into_any_element()
+                    } else if item.entry.kind == file_engine::EntryKind::Directory {
+                        super::view::folder_mark(style, 22, false)
+                    } else {
+                        let (icon, name, _) = super::view::entry_visual(&item.entry);
+                        style.paint_icon(name, 22, style.muted, icon)
+                    };
+                    div()
+                        .h(px(30.))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(26.))
+                                .flex_none()
+                                .flex()
+                                .justify_center()
+                                .items_center()
+                                .child(visual),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(item.entry.name.to_string_lossy().into_owned()),
+                        )
+                }))
+                .when(self.count > self.items.len(), |preview| {
+                    preview.child(
+                        div()
+                            .px_1()
+                            .text_xs()
+                            .text_color(rgb(style.muted))
+                            .child(format!("+{} more", self.count - self.items.len())),
+                    )
+                }),
+        )
     }
+}
+
+pub(crate) fn relative_path(base: &Path, target: &Path) -> PathBuf {
+    if !base.is_absolute() || !target.is_absolute() {
+        return target.to_owned();
+    }
+    let mut from = base.components().peekable();
+    let mut to = target.components().peekable();
+    while from.peek().is_some() && from.peek() == to.peek() {
+        from.next();
+        to.next();
+    }
+    let mut path = PathBuf::new();
+    for part in from {
+        if matches!(part, Component::Normal(_)) {
+            path.push("..");
+        } else {
+            return target.to_owned();
+        }
+    }
+    path.extend(to.map(|component| component.as_os_str()));
+    if path.as_os_str().is_empty() {
+        path.push(".");
+    } else if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
+        path = Path::new(".").join(path);
+    }
+    path
+}
+
+pub(crate) fn shell_paths(base: &Path, paths: &[PathBuf], absolute: bool) -> Option<Vec<u8>> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut text = Vec::new();
+    for target in paths {
+        let relative;
+        let path = if absolute {
+            target
+        } else {
+            relative = relative_path(base, target);
+            &relative
+        };
+        let bytes = path.as_os_str().as_bytes();
+        // A literal terminal control byte could submit the current line outside bracketed paste.
+        if bytes.iter().any(u8::is_ascii_control) {
+            return None;
+        }
+        if !text.is_empty() {
+            text.push(b' ');
+        }
+        text.push(b'\'');
+        for &byte in bytes {
+            if byte == b'\'' {
+                text.extend_from_slice(b"'\\''");
+            } else {
+                text.push(byte);
+            }
+        }
+        text.push(b'\'');
+    }
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_drop_quotes_relative_paths_without_submitting_a_command() {
+        let paths = [
+            PathBuf::from("/tmp/project/it's mine.txt"),
+            PathBuf::from("/tmp/project/docs/-draft"),
+        ];
+        let base = Path::new("/tmp/project/docs");
+        let text = shell_paths(base, &paths, false).unwrap();
+        assert_eq!(text, b"'../it'\\''s mine.txt' './-draft'");
+        assert!(shell_paths(base, &[PathBuf::from("/tmp/project/bad\nname")], false).is_none());
+    }
 
     #[test]
     fn box_hits_tiles_across_rows_without_selecting_gutters() {

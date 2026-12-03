@@ -6,6 +6,9 @@ use super::{browser::Browser, theme::DesktopStyle};
 
 impl Browser {
     pub(crate) fn other_pane(&self) -> Option<usize> {
+        if self.tab().terminal_only || self.tab().media.is_some() {
+            return None;
+        }
         let [left, right] = self.split?;
         let other = if self.tab().id == left {
             right
@@ -14,10 +17,15 @@ impl Browser {
         } else {
             return None;
         };
-        self.tabs.iter().position(|tab| tab.id == other)
+        self.tabs
+            .iter()
+            .position(|tab| tab.id == other && !tab.terminal_only && tab.media.is_none())
     }
 
     pub(crate) fn toggle_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().terminal_only || self.tab().media.is_some() {
+            return;
+        }
         if self.dashboard_open || self.lan_open || self.activity_open {
             self.activate_tab(self.active, window, cx);
         }
@@ -27,16 +35,13 @@ impl Browser {
             let id = self.tab().id;
             let other = self
                 .tabs
-                .len()
-                .checked_sub(1)
-                .filter(|_| self.tabs.len() > 1)
-                .map(|last| {
-                    if self.active == last {
-                        last - 1
-                    } else {
-                        self.active + 1
-                    }
-                });
+                .iter()
+                .enumerate()
+                .filter(|(index, tab)| {
+                    *index != self.active && !tab.terminal_only && tab.media.is_none()
+                })
+                .min_by_key(|(index, _)| index.abs_diff(self.active))
+                .map(|(index, _)| index);
             let other_id = if let Some(index) = other {
                 self.tabs[index].id
             } else {
@@ -128,6 +133,10 @@ impl Browser {
                         range
                             .filter_map(|row| {
                                 let entry = tab.entry(row)?;
+                                let preview = tab.path_for(row).filter(|path| {
+                                    entry.kind == EntryKind::File
+                                        && super::media::hover::supports(path)
+                                });
                                 let target = entity.clone();
                                 let icon = if entry.kind == EntryKind::Directory {
                                     Icons::archive()
@@ -155,6 +164,22 @@ impl Browser {
                                                 .truncate()
                                                 .child(entry.name.to_string_lossy().into_owned()),
                                         )
+                                        .when_some(preview, |el, path| {
+                                            el.tooltip_show_delay(std::time::Duration::from_millis(
+                                                380,
+                                            ))
+                                            .tooltip(
+                                                move |_, cx| {
+                                                    cx.new(|cx| {
+                                                        super::media::hover::HoverImage::new(
+                                                            path.clone(),
+                                                            cx,
+                                                        )
+                                                    })
+                                                    .into()
+                                                },
+                                            )
+                                        })
                                         .on_click(move |_, window, cx| {
                                             target.update(cx, |browser, cx| {
                                                 if let Some(index) =

@@ -68,7 +68,90 @@ const ICONS: &[&str] = &[
     "emblem-symbolic-link",
 ];
 
-pub(crate) fn start(cx: &mut App) {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub(crate) fn parse(value: &str) -> Self {
+        match value {
+            "light" => Self::Light,
+            "dark" => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Light => "Light",
+            Self::Dark => "Dark",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+}
+
+struct Appearance {
+    system: DesktopStyle,
+    mode: ThemeMode,
+    system_icons: bool,
+}
+impl Global for Appearance {}
+
+impl Appearance {
+    fn resolved(&self) -> DesktopStyle {
+        let mut style = self.system.clone();
+        if self.mode != ThemeMode::System {
+            let (surface, ink, accent, error) = match self.mode {
+                ThemeMode::Dark => (0x191c20, 0xedeff2, 0xe8a28e, 0xf28888),
+                _ => (0xf8fafb, 0x242a30, 0xa53d26, 0xa32424),
+            };
+            style.dark = self.mode == ThemeMode::Dark;
+            style.surface = surface;
+            style.ink = ink;
+            style.accent = accent;
+            style.error = error;
+            style.muted = mix(surface, ink, 72);
+            style.rail = mix(surface, ink, 5);
+            style.line = mix(surface, ink, 23);
+            style.selected = mix(surface, accent, 18);
+            style.hover = mix(surface, ink, 10);
+        }
+        if !self.system_icons {
+            style.icons = Arc::new(HashMap::new());
+        }
+        style
+    }
+}
+
+pub(crate) fn set_appearance(cx: &mut App, mode: ThemeMode, system_icons: bool) {
+    let appearance = cx.global_mut::<Appearance>();
+    appearance.mode = mode;
+    appearance.system_icons = system_icons;
+    let style = appearance.resolved();
+    install(cx, style);
+}
+
+pub(crate) fn start(cx: &mut App, mode: ThemeMode, system_icons: bool) {
     let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let state = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -82,7 +165,12 @@ pub(crate) fn start(cx: &mut App) {
     let mono =
         fontconfig_mono().unwrap_or_else(|| desktop_font("monospace-font-name", "monospace"));
     let mut current = read_inputs(&roots, &icon_fallback);
-    install(cx, style(&current, &font, &mono, &home));
+    cx.set_global(Appearance {
+        system: style(&current, &font, &mono, &home),
+        mode,
+        system_icons,
+    });
+    set_appearance(cx, mode, system_icons);
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(Duration::from_secs(2)).await;
@@ -102,7 +190,12 @@ pub(crate) fn start(cx: &mut App) {
                 .await;
             if let Some((next, style)) = next {
                 current = next;
-                let _ = cx.update(|cx| install(cx, style));
+                let _ = cx.update(|cx| {
+                    let appearance = cx.global_mut::<Appearance>();
+                    appearance.system = style;
+                    let style = appearance.resolved();
+                    install(cx, style);
+                });
             }
         }
     })

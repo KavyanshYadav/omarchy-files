@@ -28,6 +28,7 @@ use gpui::{
 use gpuikit::input::{InputState, InputStateEvent, SubmitOn};
 
 use super::{
+    details::{self, Sort, SortColumn},
     palette::{Palette, PaletteEvent},
     selection::{FileGrid, Marquee},
 };
@@ -38,6 +39,8 @@ actions!(
     [
         NewTab,
         CloseTab,
+        FocusEditor,
+        CloseEditor,
         NextTab,
         PreviousTab,
         Back,
@@ -72,6 +75,13 @@ actions!(
         ToggleLayout,
         OpenPalette,
         OpenSelectionCommands,
+        OpenSettings,
+        ToggleTerminal,
+        NewTerminalTab,
+        FocusTerminal,
+        ToggleVideo,
+        SeekVideoBack,
+        SeekVideoForward,
         FuzzyFiles,
         OpenDefaultApp,
         ReopenTab,
@@ -86,6 +96,8 @@ actions!(
         MenuPrevious,
         MenuSelect,
         LanDismiss,
+        NextSettingsSection,
+        PreviousSettingsSection,
         DashboardDismiss,
         KeyHelp
     ]
@@ -152,6 +164,7 @@ const SEARCH_LIMIT: usize = 1000;
 #[derive(Clone, Copy)]
 pub(crate) enum Navigation {
     Push,
+    Terminal,
     Back,
     Forward,
     Refresh,
@@ -165,9 +178,19 @@ struct Visit {
 
 pub(crate) struct Tab {
     pub id: usize,
+    pub terminal: Option<Entity<super::terminal::Terminal>>,
+    pub media: Option<super::media::TabMedia>,
+    pub(crate) editor: Option<super::editor::Editor>,
+    pub terminal_only: bool,
+    pub terminal_placement: super::terminal::Placement,
+    pub terminal_ratio: f32,
     pub path: PathBuf,
     snapshot: Option<Arc<Snapshot>>,
     filter: Option<Vec<usize>>,
+    pub(crate) sort: Sort,
+    order_cancel: Option<Cancellation>,
+    detail_rows: HashMap<usize, Option<details::Metadata>>,
+    detail_pending: bool,
     pub query: String,
     pub results: Option<SearchResults>,
     search_revision: u64,
@@ -194,6 +217,9 @@ pub(crate) struct Tab {
 
 impl Drop for Tab {
     fn drop(&mut self) {
+        if let Some(cancel) = &self.order_cancel {
+            cancel.request();
+        }
         if let Some(load) = &self.load {
             load.request();
         }
@@ -201,12 +227,22 @@ impl Drop for Tab {
 }
 
 impl Tab {
-    fn new(id: usize, path: PathBuf) -> Self {
+    pub(crate) fn new(id: usize, path: PathBuf) -> Self {
         Self {
             id,
+            terminal: None,
+            media: None,
+            editor: None,
+            terminal_only: false,
+            terminal_placement: super::terminal::Placement::Bottom,
+            terminal_ratio: 0.40,
             path,
             snapshot: None,
             filter: None,
+            sort: Sort::default(),
+            order_cancel: None,
+            detail_rows: HashMap::new(),
+            detail_pending: false,
             query: String::new(),
             results: None,
             search_revision: 0,
@@ -239,6 +275,7 @@ impl Tab {
         } else {
             Layout::Grid
         };
+        tab.sort = saved.sort;
         tab.restore_top = Some(saved.top_item);
         tab.restored_selection = saved.selection;
         tab.needs_refresh = true;
@@ -257,6 +294,7 @@ impl Tab {
                 }
             }),
             details: self.layout == Layout::Details,
+            sort: self.sort,
             top_item: self.restore_top.unwrap_or_else(|| {
                 if resting {
                     let scroll = self.scroll.0.borrow();
@@ -338,11 +376,28 @@ impl Tab {
         if let Some(results) = &self.results {
             return results.rows.get(index).map(|row| &row.entry);
         }
-        let index = match &self.filter {
-            Some(filter) => *filter.get(index)?,
-            None => index,
-        };
-        self.snapshot.as_ref()?.entries().get(index)
+        self.snapshot
+            .as_ref()?
+            .entries()
+            .get(self.snapshot_index(index)?)
+    }
+
+    fn snapshot_index(&self, index: usize) -> Option<usize> {
+        match &self.filter {
+            Some(filter) => filter.get(index).copied(),
+            None => Some(index),
+        }
+    }
+
+    pub(crate) fn detail_metadata(&self, index: usize) -> Option<details::Metadata> {
+        self.detail_rows
+            .get(&self.snapshot_index(index)?)
+            .copied()
+            .flatten()
+    }
+
+    pub(crate) fn is_ordering(&self) -> bool {
+        self.order_cancel.is_some()
     }
 
     pub(crate) fn path_for(&self, index: usize) -> Option<PathBuf> {
@@ -374,6 +429,7 @@ impl Tab {
 pub(crate) enum PreviewBody {
     Text(String),
     Image,
+    Video,
     Unavailable,
 }
 
@@ -407,9 +463,10 @@ pub(crate) struct Browser {
     pub tabs: Vec<Tab>,
     pub split: Option<[usize; 2]>,
     pub active: usize,
-    next_tab: usize,
+    pub(crate) next_tab: usize,
     pub preview_open: bool,
     pub preview: Option<Result<Preview, String>>,
+    pub video: Option<(PathBuf, Entity<super::media::Player>)>,
     preview_revision: u64,
     pub columns: usize,
     pub thumbnails: HashMap<PathBuf, Option<Arc<gpui::RenderImage>>>,
@@ -425,6 +482,11 @@ pub(crate) struct Browser {
     pub storage_loading: bool,
     pub dashboard_all_mounts: bool,
     pub lan_open: bool,
+    pub settings_section: super::settings::Section,
+    pub settings_input: Entity<InputState>,
+    pub settings_edit: Option<super::keymap::Shortcut>,
+    pub settings_error: Option<String>,
+    _settings_subscription: Subscription,
     pub lan_focus: FocusHandle,
     pub lan_password_input: Entity<InputState>,
     pub lan_password_saved: bool,
@@ -449,6 +511,7 @@ pub(crate) struct Browser {
     preferences_revision: u64,
     preferences_pending: bool,
     pub palette: Entity<Palette>,
+    pub palette_from_terminal: bool,
     pub closed_tabs: Vec<super::session::SavedTab>,
     pub menu: Option<super::commands::FileMenu>,
     pub menu_focus: FocusHandle,
@@ -493,6 +556,7 @@ impl Browser {
         home: PathBuf,
         path: PathBuf,
         restore_session: bool,
+        prefs: super::preferences::Preferences,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -500,7 +564,18 @@ impl Browser {
         focus.focus(window, cx);
         let input = cx.new(|cx| InputState::new_singleline(cx).submit_on(SubmitOn::Enter));
         let input_subscription = cx.subscribe_in(&input, window, Self::input_event);
-        let palette = cx.new(|cx| Palette::new(window, cx));
+        let palette = cx.new(|cx| {
+            let mut palette = Palette::new(window, cx);
+            palette.set_animations(prefs.animations, cx);
+            palette
+        });
+        let settings_input = cx.new(|cx| InputState::new_singleline(cx).submit_on(SubmitOn::Enter));
+        let settings_subscription =
+            cx.subscribe_in(&settings_input, window, |browser, _, event, window, cx| {
+                if matches!(event, InputStateEvent::Submit) {
+                    browser.save_shortcut(window, cx);
+                }
+            });
         let palette_subscription =
             cx.subscribe_in(&palette, window, |browser, _, event, window, cx| {
                 if matches!(event, PaletteEvent::Dismissed) {
@@ -511,7 +586,7 @@ impl Browser {
                     } else if browser.lan_open {
                         browser.lan_focus.focus(window, cx);
                     } else {
-                        browser.focus.focus(window, cx);
+                        browser.focus_after_palette(window, cx);
                     }
                     cx.notify();
                 }
@@ -536,18 +611,24 @@ impl Browser {
         let mut tabs: Vec<_> = session
             .tabs
             .into_iter()
+            .filter(|_| prefs.restore_tabs)
             .enumerate()
             .map(|(id, tab)| Tab::from_saved(id, tab))
             .collect();
         if tabs.is_empty() {
-            tabs.push(Tab::new(0, path));
+            let mut initial = Tab::new(0, path);
+            if prefs.details_by_default {
+                initial.layout = Layout::Details;
+            }
+            tabs.push(initial);
         }
         let active = session.active.min(tabs.len() - 1);
         let next_tab = tabs.len();
         let mut browser = Self {
             engine,
             home,
-            prefs: super::preferences::Preferences::load(),
+            preview_open: prefs.preview_at_start,
+            lan_minutes: prefs.share_minutes,
             places,
             focus,
             input,
@@ -558,8 +639,8 @@ impl Browser {
                 .split
                 .filter(|[left, right]| left != right && *left < tabs.len() && *right < tabs.len()),
             tabs,
-            preview_open: false,
             preview: None,
+            video: None,
             preview_revision: 0,
             columns: 1,
             thumbnails: HashMap::new(),
@@ -575,11 +656,15 @@ impl Browser {
             storage_loading: false,
             dashboard_all_mounts: false,
             lan_open: false,
+            settings_section: super::settings::Section::General,
+            settings_input,
+            settings_edit: None,
+            settings_error: None,
+            _settings_subscription: settings_subscription,
             lan_focus: cx.focus_handle(),
             lan_password_input: cx.new(InputState::new_singleline),
             lan_password_saved: false,
             lan_reveal_password: false,
-            lan_minutes: 120,
             lan_starting: false,
             lan_error: None,
             lan_share: None,
@@ -608,11 +693,17 @@ impl Browser {
             preferences_revision: 0,
             preferences_pending: false,
             palette,
-            closed_tabs: session.closed,
+            palette_from_terminal: false,
+            closed_tabs: if prefs.restore_tabs {
+                session.closed
+            } else {
+                Vec::new()
+            },
             menu: None,
             menu_focus: cx.focus_handle(),
             edit_target: None,
             editing_group: None,
+            prefs,
             _palette_subscription: palette_subscription,
             _input_subscription: input_subscription,
         };
@@ -630,10 +721,18 @@ impl Browser {
 
     pub fn bind_keys(cx: &mut App) {
         Palette::bind(cx);
+        super::media::Gallery::bind(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-t", NewTab, Some("Files")),
             KeyBinding::new("ctrl-w", CloseTab, Some("Files")),
+            KeyBinding::new("ctrl-shift-w", CloseTab, Some("Files")),
             KeyBinding::new("ctrl-tab", NextTab, Some("Files")),
+            KeyBinding::new("ctrl-tab", FocusTerminal, Some("SyncedTerminal")),
+            KeyBinding::new("ctrl-tab", FocusEditor, Some("EditorSplit")),
+            KeyBinding::new("ctrl-tab", NextTab, Some("EditorFull")),
+            KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("NvimHost")),
+            KeyBinding::new("ctrl-shift-w", CloseEditor, Some("NvimHost")),
+            KeyBinding::new("ctrl-shift-f7", FocusEditor, Some("NvimHost || Files")),
             KeyBinding::new("ctrl-shift-tab", PreviousTab, Some("Files")),
             KeyBinding::new("alt-left", Back, Some("Files")),
             KeyBinding::new("alt-right", Forward, Some("Files")),
@@ -649,11 +748,23 @@ impl Browser {
             KeyBinding::new("escape", Escape, Some("ActivityPanel")),
             KeyBinding::new("escape", MenuDismiss, Some("FileMenu")),
             KeyBinding::new("escape", LanDismiss, Some("LanPanel")),
+            KeyBinding::new("escape", LanDismiss, Some("LanPanel > Input")),
+            KeyBinding::new("ctrl-,", OpenSettings, Some("Files")),
+            KeyBinding::new("ctrl-`", ToggleTerminal, Some("Files")),
+            KeyBinding::new("ctrl-shift-`", NewTerminalTab, Some("Files")),
+            KeyBinding::new("ctrl-shift-f6", FocusTerminal, Some("Files")),
+            KeyBinding::new("space", ToggleVideo, Some("VideoPanel")),
+            KeyBinding::new("left", SeekVideoBack, Some("VideoPanel")),
+            KeyBinding::new("right", SeekVideoForward, Some("VideoPanel")),
+            KeyBinding::new("ctrl-pagedown", NextSettingsSection, Some("LanPanel")),
+            KeyBinding::new("ctrl-pageup", PreviousSettingsSection, Some("LanPanel")),
             KeyBinding::new("escape", DashboardDismiss, Some("Dashboard")),
             KeyBinding::new("up", MenuPrevious, Some("FileMenu")),
             KeyBinding::new("down", MenuNext, Some("FileMenu")),
             KeyBinding::new("k", MenuPrevious, Some("FileMenu")),
             KeyBinding::new("j", MenuNext, Some("FileMenu")),
+            KeyBinding::new("shift-k", MenuPrevious, Some("FileMenu")),
+            KeyBinding::new("shift-j", MenuNext, Some("FileMenu")),
             KeyBinding::new("enter", MenuSelect, Some("FileMenu")),
             KeyBinding::new("space", MenuSelect, Some("FileMenu")),
             KeyBinding::new("escape", Escape, Some("FileEditor > Input")),
@@ -716,6 +827,20 @@ impl Browser {
             KeyBinding::new("ctrl-e", ExtractArchive, Some("FileContents")),
             KeyBinding::new("ctrl-v", PasteFile, Some("FileContents")),
         ]);
+        // These editor keys belong to readline and terminal programs while the PTY has focus.
+        cx.bind_keys(
+            [
+                "ctrl-l",
+                "ctrl-f",
+                "ctrl-shift-f",
+                "ctrl-r",
+                "ctrl-w",
+                "alt-left",
+                "alt-right",
+                "alt-up",
+            ]
+            .map(|key| KeyBinding::new(key, gpui::NoAction {}, Some("EmbeddedTerminal"))),
+        );
         cx.bind_keys((1..=9).map(|number| {
             KeyBinding::new(
                 &format!("ctrl-{number}"),
@@ -753,15 +878,7 @@ impl Browser {
     }
 
     pub fn open_lan_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dashboard_open = false;
-        self.activity_open = false;
-        self.lan_open = true;
-        match super::lan::saved_password(&self.home) {
-            Ok(password) => self.lan_password_saved = password.is_some(),
-            Err(error) => self.lan_error = Some(error.to_string()),
-        }
-        self.lan_focus.focus(window, cx);
-        cx.notify();
+        self.open_settings(super::settings::Section::Sharing, window, cx);
     }
 
     pub fn open_selection_share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -931,14 +1048,29 @@ impl Browser {
     }
 
     pub fn navigate(&mut self, path: PathBuf, navigation: Navigation, cx: &mut Context<Self>) {
-        if !matches!(navigation, Navigation::Refresh) {
-            self.dashboard_open = false;
-            self.activity_open = false;
+        if self.tab().terminal_only || self.tab().media.is_some() {
+            return;
         }
-        self.thumbnail_revision += 1;
-        self.thumbnails.clear();
-        self.marquee = None;
-        let tab = self.tab_mut();
+        self.navigate_at(self.active, path, navigation, cx);
+    }
+
+    fn navigate_at(
+        &mut self,
+        index: usize,
+        path: PathBuf,
+        navigation: Navigation,
+        cx: &mut Context<Self>,
+    ) {
+        if index == self.active {
+            if !matches!(navigation, Navigation::Refresh | Navigation::Terminal) {
+                self.dashboard_open = false;
+                self.activity_open = false;
+            }
+            self.thumbnail_revision += 1;
+            self.thumbnails.clear();
+            self.marquee = None;
+        }
+        let tab = &mut self.tabs[index];
         if !matches!(navigation, Navigation::Refresh) {
             tab.restore_top = None;
             tab.restored_selection = None;
@@ -962,7 +1094,7 @@ impl Browser {
         tab.error = None;
         let (id, revision) = (tab.id, tab.navigation);
         let job = self.engine.browse(path);
-        self.tab_mut().load = job.as_ref().ok().map(|job| job.cancellation());
+        self.tabs[index].load = job.as_ref().ok().map(|job| job.cancellation());
         let task = cx.background_executor().spawn(async move { job?.wait() });
         cx.spawn(async move |this, cx| {
             let outcome = task.await;
@@ -1023,7 +1155,7 @@ impl Browser {
                     tab.snapshot.is_none() || !matches!(navigation, Navigation::Refresh);
                 let old = tab.visit();
                 let selected = match navigation {
-                    Navigation::Push => {
+                    Navigation::Push | Navigation::Terminal => {
                         if old.path != snapshot.directory() {
                             tab.back.push(old);
                             tab.forward.clear();
@@ -1077,8 +1209,21 @@ impl Browser {
                 tab.filter = None;
                 tab.query.clear();
                 tab.filter_revision += 1;
+                if let Some(cancel) = tab.order_cancel.take() {
+                    cancel.request();
+                }
+                tab.detail_rows.clear();
+                tab.detail_pending = false;
                 tab.scroll = UniformListScrollHandle::new();
                 let visited = tab.path.clone();
+                let sort_needed = tab.sort != Sort::default();
+                if !matches!(navigation, Navigation::Refresh | Navigation::Terminal)
+                    && let Some(terminal) = &tab.terminal
+                {
+                    terminal.update(cx, |terminal, cx| {
+                        terminal.request_directory(visited.clone(), cx)
+                    });
+                }
                 if record_visit
                     && !(self.dashboard_open && matches!(navigation, Navigation::Refresh))
                 {
@@ -1090,6 +1235,9 @@ impl Browser {
                         self.keep_selection_visible();
                     }
                     self.refresh_preview(cx);
+                }
+                if sort_needed {
+                    self.update_folder_order(index, true, cx);
                 }
             }
         }
@@ -1132,7 +1280,11 @@ impl Browser {
     ) {
         let id = self.next_tab;
         self.next_tab += 1;
-        self.tabs.push(Tab::new(id, path.clone()));
+        let mut tab = Tab::new(id, path.clone());
+        if self.prefs.details_by_default {
+            tab.layout = Layout::Details;
+        }
+        self.tabs.push(tab);
         self.activate_tab(self.tabs.len() - 1, window, cx);
         self.navigate(path, Navigation::Refresh, cx);
     }
@@ -1144,6 +1296,9 @@ impl Browser {
     ) {
         for path in self.selected_paths() {
             let mut tab = Tab::new(self.next_tab, path);
+            if self.prefs.details_by_default {
+                tab.layout = Layout::Details;
+            }
             tab.needs_refresh = true;
             self.next_tab += 1;
             self.tabs.push(tab);
@@ -1159,7 +1314,21 @@ impl Browser {
         self.activity_open = false;
         self.active = index;
         self.field = None;
-        self.focus.focus(window, cx);
+        if self.tab().terminal_only {
+            if let Some(terminal) = &self.tab().terminal {
+                terminal.read(cx).focus.clone().focus(window, cx);
+            }
+        } else if matches!(self.tab().media, Some(super::media::TabMedia::Editor)) {
+            if let Some(editor) = &self.tab().editor {
+                editor.terminal.read(cx).focus.clone().focus(window, cx);
+            }
+        } else if let Some(super::media::TabMedia::Images(gallery)) = &self.tab().media {
+            gallery.read(cx).focus.clone().focus(window, cx);
+        } else if let Some(super::media::TabMedia::Downloads(downloads)) = &self.tab().media {
+            downloads.read(cx).focus.clone().focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
         if self.tab().needs_refresh && !self.tab().loading {
             self.navigate(self.tab().path.clone(), Navigation::Refresh, cx);
         }
@@ -1167,7 +1336,33 @@ impl Browser {
         cx.notify();
     }
 
+    pub(crate) fn focus_after_palette(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.tab().media, Some(super::media::TabMedia::Editor))
+            && let Some(editor) = &self.tab().editor
+        {
+            editor.terminal.read(cx).focus.clone().focus(window, cx);
+        } else if let Some(super::media::TabMedia::Images(gallery)) = &self.tab().media {
+            gallery.read(cx).focus.clone().focus(window, cx);
+        } else if let Some(super::media::TabMedia::Downloads(downloads)) = &self.tab().media {
+            downloads.read(cx).focus.clone().focus(window, cx);
+        } else if (self.tab().terminal_only || self.palette_from_terminal)
+            && let Some(terminal) = &self.tab().terminal
+        {
+            terminal.read(cx).focus.clone().focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+    }
+
     pub fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[index].editor.is_some() {
+            self.request_editor_close(index, true, window, cx);
+            return;
+        }
+        self.remove_tab(index, window, cx);
+    }
+
+    pub(crate) fn remove_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.len() == 1 {
             self.save_session();
             window.remove_window();
@@ -1177,16 +1372,274 @@ impl Browser {
             self.closed_tabs.remove(0);
         }
         let tab = self.tabs.remove(index);
+        if let Some(super::media::TabMedia::Images(gallery)) = &tab.media {
+            for image in gallery.update(cx, |gallery, _| gallery.take_images()) {
+                cx.drop_image(image, Some(window));
+            }
+        }
         if self.split.is_some_and(|pair| pair.contains(&tab.id)) {
             self.split = None;
         }
-        self.closed_tabs.push(tab.save());
-        let index = if index < self.active {
-            self.active - 1
+        if !tab.terminal_only && tab.media.is_none() {
+            self.closed_tabs.push(tab.save());
+        }
+        if index == self.active {
+            self.activate_tab(index.min(self.tabs.len() - 1), window, cx);
         } else {
-            self.active.min(self.tabs.len() - 1)
+            self.active -= usize::from(index < self.active);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn open_downloads(
+        &mut self,
+        to_current_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use super::media::TabMedia;
+        let directory = if self.tab().media.is_none() {
+            self.tab().path.clone()
+        } else {
+            self.places
+                .iter()
+                .find(|(name, _)| *name == "Downloads")
+                .map(|(_, path)| path.clone())
+                .unwrap_or_else(|| self.home.clone())
         };
+        let index = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab.media, Some(TabMedia::Downloads(_))));
+        let index = index.unwrap_or_else(|| {
+            let owner = cx.weak_entity();
+            let downloads = cx.new(|cx| super::downloads::Downloads::new(owner, &directory, cx));
+            let mut tab = Tab::new(self.next_tab, directory.clone());
+            tab.media = Some(TabMedia::Downloads(downloads));
+            self.next_tab += 1;
+            self.tabs.push(tab);
+            self.tabs.len() - 1
+        });
         self.activate_tab(index, window, cx);
+        if to_current_folder && let Some(TabMedia::Downloads(downloads)) = &self.tab().media {
+            downloads.update(cx, |downloads, cx| {
+                downloads.prepare(&directory, window, cx)
+            });
+        }
+    }
+
+    pub(crate) fn open_video_tab(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(directory) = path.parent() else {
+            return;
+        };
+        let mut tab = Tab::new(self.next_tab, directory.to_owned());
+        tab.media = Some(super::media::TabMedia::Video(path));
+        self.next_tab += 1;
+        self.tabs.push(tab);
+        self.activate_tab(self.tabs.len() - 1, window, cx);
+    }
+
+    pub(crate) fn open_gallery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.selected_path() else {
+            return;
+        };
+        let directory_selected = self
+            .tab()
+            .selection
+            .and_then(|index| self.tab().entry(index))
+            .is_some_and(|entry| entry.kind == EntryKind::Directory);
+        let (directory, start) = if directory_selected {
+            (path, None)
+        } else if let Some(parent) = path.parent() {
+            (parent.to_owned(), Some(path))
+        } else {
+            return;
+        };
+        let owner = cx.weak_entity();
+        let gallery = cx.new(|cx| super::media::Gallery::new(directory.clone(), start, owner, cx));
+        let mut tab = Tab::new(self.next_tab, directory);
+        tab.media = Some(super::media::TabMedia::Images(gallery));
+        self.next_tab += 1;
+        self.tabs.push(tab);
+        self.activate_tab(self.tabs.len() - 1, window, cx);
+    }
+
+    pub(crate) fn update_video(
+        &mut self,
+        desired: Option<(PathBuf, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((path, compact)) = &desired
+            && let Some((current, player)) = &self.video
+            && current == path
+        {
+            if player.read(cx).is_compact() != *compact {
+                player.update(cx, |player, cx| player.set_compact(*compact, cx));
+            }
+            return;
+        }
+        if let Some((_, player)) = self.video.take()
+            && let Some(frame) = player.update(cx, |player, _| player.take_frame())
+        {
+            cx.drop_image(frame, Some(window));
+        }
+        if let Some((path, compact)) = desired {
+            let player = cx.new(|cx| super::media::Player::new(path.clone(), compact, cx));
+            self.video = Some((path, player));
+        }
+    }
+
+    pub(crate) fn launch_terminal_window(&mut self, cx: &mut Context<Self>) {
+        let path = self.tab().path.clone();
+        let (finished, task) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let result = (|| {
+                let mut directory = OsString::from("--dir=");
+                directory.push(&path);
+                let status = Command::new("xdg-terminal-exec")
+                    .arg(directory)
+                    .current_dir(path)
+                    .status()?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!(
+                        "Terminal launcher exited with {status}"
+                    )))
+                }
+            })();
+            let _ = finished.try_send(result);
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Err(error)) = task.recv().await {
+                let _ = this.update(cx, |browser, cx| {
+                    browser.notice = Some(format!("Could not open the default terminal. {error}"));
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn start_terminal_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.tab().path.clone();
+        let mut tab = Tab::new(self.next_tab, path.clone());
+        tab.terminal_only = true;
+        tab.terminal = Some(self.make_terminal(path, false, self.next_tab, window, cx));
+        self.next_tab += 1;
+        self.tabs.push(tab);
+        self.activate_tab(self.tabs.len() - 1, window, cx);
+    }
+
+    pub(crate) fn show_synced_terminal(
+        &mut self,
+        placement: super::terminal::Placement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tab().terminal_only || self.tab().media.is_some() {
+            return;
+        }
+        if self.dashboard_open || self.lan_open || self.activity_open {
+            self.activate_tab(self.active, window, cx);
+        }
+        self.tab_mut().terminal_placement = placement;
+        if self
+            .tab()
+            .terminal
+            .as_ref()
+            .is_none_or(|terminal| terminal.read(cx).ended)
+        {
+            let terminal =
+                self.make_terminal(self.tab().path.clone(), true, self.tab().id, window, cx);
+            self.tab_mut().terminal = Some(terminal);
+        }
+        if let Some(terminal) = &self.tab().terminal {
+            terminal.read(cx).focus.clone().focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn focus_terminal_or_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(terminal) = &self.tab().terminal {
+            let focus = terminal.read(cx).focus.clone();
+            if focus.is_focused(window) && !self.tab().terminal_only {
+                self.focus.focus(window, cx);
+            } else {
+                if self.dashboard_open || self.lan_open || self.activity_open {
+                    self.activate_tab(self.active, window, cx);
+                }
+                focus.focus(window, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().terminal_only || self.tab().media.is_some() {
+            return;
+        }
+        if self.tab().terminal.is_some() {
+            self.close_terminal_pane(window, cx);
+        } else {
+            self.show_synced_terminal(self.tab().terminal_placement, window, cx);
+        }
+    }
+
+    pub(crate) fn close_terminal_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab().terminal_only {
+            self.close_tab(self.active, window, cx);
+        } else {
+            self.tab_mut().terminal = None;
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn make_terminal(
+        &self,
+        directory: PathBuf,
+        linked: bool,
+        tab: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<super::terminal::Terminal> {
+        let browser = cx.weak_entity();
+        cx.new(|cx| {
+            let terminal =
+                super::terminal::Terminal::new(directory.clone(), linked, tab, browser.clone(), cx)
+                    .unwrap_or_else(|error| {
+                        super::terminal::Terminal::failed(directory, error, cx)
+                    });
+            let redraw =
+                move |_: &mut super::terminal::Terminal,
+                      _: &mut Window,
+                      cx: &mut Context<super::terminal::Terminal>| {
+                    let _ = browser.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                };
+            cx.on_focus(&terminal.focus, window, redraw.clone())
+                .detach();
+            cx.on_blur(&terminal.focus, window, redraw).detach();
+            terminal
+        })
+    }
+
+    pub(crate) fn follow_terminal(&mut self, id: usize, path: PathBuf, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|tab| tab.id == id) else {
+            return;
+        };
+        let tab = &self.tabs[index];
+        if tab.terminal_only || tab.terminal.is_none() || tab.path == path || tab.loading {
+            return;
+        }
+        self.navigate_at(index, path, Navigation::Terminal, cx);
     }
 
     pub fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1206,12 +1659,27 @@ impl Browser {
         if !self.save_workspace {
             return;
         }
+        let file_tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.terminal_only && tab.media.is_none())
+            .collect();
+        let active = file_tabs
+            .iter()
+            .position(|tab| tab.id == self.tab().id)
+            .unwrap_or_else(|| {
+                self.tabs[..self.active]
+                    .iter()
+                    .filter(|tab| !tab.terminal_only && tab.media.is_none())
+                    .count()
+                    .saturating_sub(1)
+            });
         let session = super::session::Session {
-            tabs: self.tabs.iter().map(Tab::save).collect(),
-            active: self.active,
+            tabs: file_tabs.iter().map(|tab| tab.save()).collect(),
+            active,
             split: self.split.and_then(|[left, right]| Some([
-                self.tabs.iter().position(|tab| tab.id == left)?,
-                self.tabs.iter().position(|tab| tab.id == right)?,
+                file_tabs.iter().position(|tab| tab.id == left)?,
+                file_tabs.iter().position(|tab| tab.id == right)?,
             ])),
             collection: self.collection.clone(),
             activity: self.file_jobs.values().rev().filter(|job| job.marker.is_none()).map(|job| super::activity::Activity {
@@ -1231,6 +1699,7 @@ impl Browser {
                     selection: tab.selection.clone(),
                     top_item: tab.top_item,
                     details: tab.details,
+                    sort: tab.sort,
                 })
                 .collect(),
         };
@@ -1627,43 +2096,166 @@ impl Browser {
     }
 
     fn filter(&mut self, query: String, cx: &mut Context<Self>) {
-        let tab = self.tab_mut();
-        tab.query = query.clone();
-        tab.filter_revision += 1;
-        let (id, revision) = (tab.id, tab.filter_revision);
+        self.tab_mut().query = query;
+        self.update_folder_order(self.active, false, cx);
+    }
+
+    pub(crate) fn sort_folder(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        if self.tab().results.is_some() || self.tab().sort == sort {
+            return;
+        }
+        self.tab_mut().sort = sort;
+        self.marquee = None;
+        self.update_folder_order(self.active, true, cx);
+    }
+
+    pub(crate) fn sort_column(&mut self, column: SortColumn, cx: &mut Context<Self>) {
+        let sort = self.tab().sort;
+        let descending = if column == sort.column {
+            !sort.descending
+        } else {
+            matches!(column, SortColumn::Modified | SortColumn::Size)
+        };
+        self.sort_folder(Sort { column, descending }, cx);
+    }
+
+    fn update_folder_order(&mut self, index: usize, preserve: bool, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[index];
         let Some(snapshot) = tab.snapshot.clone() else {
+            cx.notify();
             return;
         };
-        let task = cx.background_executor().spawn(async move {
-            if query.is_empty() {
-                None
-            } else {
-                Some(
-                    snapshot
-                        .filter_indices(OsStr::new(&query))
-                        .collect::<Vec<_>>(),
-                )
-            }
-        });
+        if let Some(cancel) = tab.order_cancel.take() {
+            cancel.request();
+        }
+        let cancel = Cancellation::default();
+        tab.order_cancel = Some(cancel.clone());
+        tab.filter_revision += 1;
+        let (id, revision, sort, query) =
+            (tab.id, tab.filter_revision, tab.sort, tab.query.clone());
+        let task = cx
+            .background_executor()
+            .spawn(async move { details::order(&snapshot, &query, sort, &cancel) });
         cx.spawn(async move |this, cx| {
-            let filter = task.await;
+            let result = task.await;
             let _ = this.update(cx, |browser, cx| {
-                let Some(tab) = browser
+                let Some(index) = browser
                     .tabs
-                    .iter_mut()
-                    .find(|tab| tab.id == id && tab.filter_revision == revision)
+                    .iter()
+                    .position(|tab| tab.id == id && tab.filter_revision == revision)
                 else {
                     return;
                 };
-                tab.filter = filter;
-                tab.primary((tab.count() > 0).then_some(0));
-                tab.scroll = UniformListScrollHandle::new();
-                browser.refresh_preview(cx);
+                let tab = &mut browser.tabs[index];
+                tab.order_cancel = None;
+                if let Ok(order) = result {
+                    if preserve && tab.results.is_none() {
+                        let selection = tab.selection.and_then(|index| tab.snapshot_index(index));
+                        let anchor = tab.anchor.and_then(|index| tab.snapshot_index(index));
+                        let marked = tab
+                            .marked
+                            .iter()
+                            .filter_map(|index| tab.snapshot_index(*index))
+                            .collect::<BTreeSet<_>>();
+                        tab.filter = order;
+                        if let Some(order) = &tab.filter {
+                            tab.selection = selection.and_then(|physical| {
+                                order.iter().position(|index| *index == physical)
+                            });
+                            tab.anchor = anchor.and_then(|physical| {
+                                order.iter().position(|index| *index == physical)
+                            });
+                            tab.marked = if marked.is_empty() {
+                                marked
+                            } else {
+                                order
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(position, physical)| {
+                                        marked.contains(physical).then_some(position)
+                                    })
+                                    .collect()
+                            };
+                        } else {
+                            tab.selection = selection;
+                            tab.anchor = anchor;
+                            tab.marked = marked;
+                        }
+                    } else {
+                        tab.filter = order;
+                        if tab.results.is_none() {
+                            tab.primary((tab.count() > 0).then_some(0));
+                        }
+                    }
+                    if tab.results.is_none() {
+                        tab.scroll = UniformListScrollHandle::new();
+                    }
+                }
+                if index == browser.active {
+                    if browser.tab().restore_top.is_none() {
+                        browser.keep_selection_visible();
+                    }
+                    if !preserve {
+                        browser.refresh_preview(cx);
+                    }
+                }
                 cx.notify();
             });
         })
         .detach();
         cx.notify();
+    }
+
+    pub(crate) fn request_details(
+        &mut self,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let tab = self.tab_mut();
+        if tab.detail_pending || tab.results.is_some() {
+            return;
+        }
+        let Some(snapshot) = tab.snapshot.clone() else {
+            return;
+        };
+        let indices: Vec<_> = range
+            .filter_map(|index| tab.snapshot_index(index))
+            .filter(|index| !tab.detail_rows.contains_key(index))
+            .take(96)
+            .collect();
+        if indices.is_empty() {
+            return;
+        }
+        if tab.detail_rows.len() > 2048 {
+            tab.detail_rows.clear();
+        }
+        tab.detail_pending = true;
+        let id = tab.id;
+        let source = snapshot.clone();
+        let task = cx.background_executor().spawn(async move {
+            indices
+                .into_iter()
+                .map(|index| (index, details::Metadata::read(&source, index)))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let rows = task.await;
+            let _ = this.update(cx, |browser, cx| {
+                let Some(tab) = browser.tabs.iter_mut().find(|tab| {
+                    tab.id == id
+                        && tab
+                            .snapshot
+                            .as_ref()
+                            .is_some_and(|current| Arc::ptr_eq(current, &snapshot))
+                }) else {
+                    return;
+                };
+                tab.detail_pending = false;
+                tab.detail_rows.extend(rows);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -2533,7 +3125,7 @@ impl Browser {
     fn refresh_preview(&mut self, cx: &mut Context<Self>) {
         self.preview_revision += 1;
         self.preview = None;
-        if !self.preview_open {
+        if !self.preview_open || self.tab().media.is_some() {
             return;
         }
         let Some(path) = self
@@ -2577,7 +3169,7 @@ pub(crate) fn decode_image(path: &Path) -> image::ImageResult<image::DynamicImag
     Ok(image)
 }
 
-fn make_thumbnail(path: &Path) -> Option<Arc<gpui::RenderImage>> {
+pub(crate) fn make_thumbnail(path: &Path) -> Option<Arc<gpui::RenderImage>> {
     let image = decode_image(path).ok()?;
     let mut pixels = image.thumbnail(256, 256).into_rgba8();
     for pixel in pixels.chunks_exact_mut(4) {
@@ -2614,6 +3206,9 @@ fn preview(path: PathBuf) -> io::Result<Preview> {
 }
 
 fn preview_file(path: &Path, metadata: &Metadata) -> io::Result<PreviewBody> {
+    if super::media::video_path(path) {
+        return Ok(PreviewBody::Video);
+    }
     let extension = path
         .extension()
         .and_then(OsStr::to_str)

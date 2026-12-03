@@ -46,9 +46,13 @@ pub(crate) enum FileCommand {
     Forward,
     Home,
     Downloads,
+    DownloadManager,
+    DownloadHere,
     Refresh,
     Grid,
     Details,
+    ListColumns,
+    SortFolder,
     NewTab,
     CloseTab,
     ReopenTab,
@@ -77,14 +81,24 @@ pub(crate) enum FileCommand {
     MoveToPane,
     ShareSelection,
     ReceiveFiles,
+    Settings,
+    AppearanceSettings,
+    KeyboardSettings,
+    ExternalTerminal,
+    EditInPane,
+    EditInTab,
+    TerminalTab,
+    TerminalBottom,
+    TerminalRight,
+    PlayVideo,
+    ImageGallery,
 }
 
 impl FileCommand {
     fn category(self) -> Category {
         match self {
-            Open | DefaultApp | OpenWith | OpenInTab | Reveal | QuickLook | Properties => {
-                Category::Open
-            }
+            Open | DefaultApp | OpenWith | OpenInTab | Reveal | QuickLook | Properties
+            | PlayVideo | ImageGallery | EditInPane | EditInTab => Category::Open,
             Rename | BatchRename | UndoRename | NewFolder | NewFile | CopyToPane | MoveToPane => {
                 Category::Files
             }
@@ -94,13 +108,31 @@ impl FileCommand {
             LanShare | ReceiveFiles | ShareSelection => Category::Sharing,
             SearchNames | SearchText | FuzzyFiles | Filter => Category::Search,
             Address | Parent | Back | Forward | Home | Downloads | Refresh => Category::Navigation,
-            Grid | Details | Split | OtherPane => Category::View,
+            Grid | Details | ListColumns | SortFolder | Split | OtherPane => Category::View,
             NewTab | CloseTab | ReopenTab | NextTab | PreviousTab | Dashboard | Activity
-            | ActivityActions | KeyHelp => Category::Workspace,
+            | ActivityActions | DownloadManager | DownloadHere | KeyHelp | Settings
+            | AppearanceSettings | KeyboardSettings | ExternalTerminal | TerminalTab
+            | TerminalBottom | TerminalRight => Category::Workspace,
             Trash | BrowseTrash => Category::Trash,
             Bookmark | BookmarkSelected | NewSavedGroup => Category::Saved,
         }
     }
+    fn shortcut_id(self) -> Option<&'static str> {
+        match self {
+            Filter => Some("filter"),
+            SearchNames => Some("search"),
+            SearchText => Some("search_contents"),
+            Parent => Some("parent"),
+            QuickLook => Some("preview"),
+            NewTab => Some("new_tab"),
+            NextTab => Some("next_tab"),
+            PreviousTab => Some("previous_tab"),
+            Rename => Some("rename"),
+            Extract => Some("extract"),
+            _ => None,
+        }
+    }
+
     fn icon(self) -> Option<fn() -> Svg> {
         Some(match self {
             Open => Icons::arrow_right,
@@ -141,6 +173,111 @@ pub(crate) struct Spec {
 use FileCommand::*;
 
 const COMMANDS: &[Spec] = &[
+    spec(
+        EditInPane,
+        "Edit in Neovim on the right",
+        "nvim vim text code editor split pane",
+        "",
+        1,
+    ),
+    spec(
+        EditInTab,
+        "Edit in a Neovim tab",
+        "nvim vim text code editor new full tab",
+        "",
+        1,
+    ),
+    spec(
+        SortFolder,
+        "Sort folder",
+        "sorting sort by name type size modified date largest newest",
+        "",
+        2,
+    ),
+    spec(
+        ListColumns,
+        "Configure list columns",
+        "show hide reset type size date details",
+        "",
+        2,
+    ),
+    spec(
+        DownloadManager,
+        "Open download manager",
+        "downloads transfers surge aria2 ab",
+        "",
+        0,
+    ),
+    spec(
+        DownloadHere,
+        "Download link here",
+        "paste URL batch download transfer current folder",
+        "",
+        2,
+    ),
+    spec(
+        PlayVideo,
+        "Play in video tab",
+        "native mpv video player media",
+        "",
+        1,
+    ),
+    spec(
+        ImageGallery,
+        "Open image viewer",
+        "gallery photos pictures view images containing folder filmstrip",
+        "",
+        1,
+    ),
+    spec(
+        ExternalTerminal,
+        "Open default terminal here",
+        "shell independent external terminal foot",
+        "",
+        0,
+    ),
+    spec(
+        TerminalTab,
+        "New terminal tab",
+        "shell independent embedded",
+        "",
+        0,
+    ),
+    spec(
+        TerminalBottom,
+        "Open synced terminal below",
+        "shell panel horizontal bottom directory",
+        "",
+        0,
+    ),
+    spec(
+        TerminalRight,
+        "Open synced terminal on right",
+        "shell panel vertical side by side directory",
+        "",
+        0,
+    ),
+    spec(
+        Settings,
+        "Open settings",
+        "preferences options general",
+        "Ctrl+,",
+        0,
+    ),
+    spec(
+        AppearanceSettings,
+        "Appearance settings",
+        "theme fonts layout grid animation preferences",
+        "",
+        0,
+    ),
+    spec(
+        KeyboardSettings,
+        "Keyboard settings",
+        "customize remap keybindings vim shortcuts",
+        "",
+        0,
+    ),
     spec(
         ReceiveFiles,
         "Receive files from phone…",
@@ -471,9 +608,63 @@ const fn spec(
 
 impl Browser {
     fn command_available(&self, command: FileCommand) -> bool {
+        if (self.tab().terminal_only || self.tab().media.is_some())
+            && !matches!(
+                command,
+                ExternalTerminal
+                    | TerminalTab
+                    | NewTab
+                    | CloseTab
+                    | ReopenTab
+                    | NextTab
+                    | PreviousTab
+                    | Home
+                    | Downloads
+                    | DownloadManager
+                    | KeyHelp
+                    | Dashboard
+                    | Activity
+                    | ActivityActions
+                    | BrowseTrash
+                    | Settings
+                    | AppearanceSettings
+                    | KeyboardSettings
+                    | Collection
+            )
+        {
+            return false;
+        }
         let tab = self.tab();
         let entry = tab.selection.and_then(|index| tab.entry(index));
         match command {
+            ListColumns => tab.layout == Layout::Details && tab.results.is_none(),
+            SortFolder => tab.results.is_none(),
+            DownloadHere => self.tab().media.is_none() && !self.tab().terminal_only,
+            EditInPane | EditInTab => {
+                tab.selected_count() == 1
+                    && entry.is_some_and(|entry| {
+                        matches!(
+                            entry.kind,
+                            file_engine::EntryKind::File | file_engine::EntryKind::Symlink
+                        )
+                    })
+            }
+            PlayVideo => {
+                tab.selected_count() == 1
+                    && entry.is_some_and(|entry| {
+                        entry.kind == file_engine::EntryKind::File
+                            && super::media::video_path(Path::new(&entry.name))
+                    })
+            }
+            ImageGallery => {
+                tab.selected_count() == 1
+                    && entry.is_some_and(|entry| {
+                        entry.kind == file_engine::EntryKind::Directory
+                            || entry.kind == file_engine::EntryKind::File
+                                && super::media::gallery_image(Path::new(&entry.name))
+                    })
+            }
+            TerminalBottom | TerminalRight | Split => !tab.terminal_only,
             OtherPane => self.other_pane().is_some(),
             CopyToPane | MoveToPane => tab.selected_count() > 0 && self.other_pane().is_some(),
             ActivityActions => {
@@ -599,15 +790,19 @@ impl Browser {
             Parent => self.parent(cx),
             Back => self.go_back(cx),
             Forward => self.go_forward(cx),
-            Home => self.navigate(self.home.clone(), Navigation::Push, cx),
+            Home => self.dashboard_go(self.home.clone(), window, cx),
+            DownloadManager => self.open_downloads(false, window, cx),
+            DownloadHere => self.open_downloads(true, window, cx),
             Downloads => {
                 if let Some((_, path)) = self.places.iter().find(|(name, _)| *name == "Downloads") {
-                    self.navigate(path.clone(), Navigation::Push, cx);
+                    self.dashboard_go(path.clone(), window, cx);
                 }
             }
             Refresh => self.navigate(self.tab().path.clone(), Navigation::Refresh, cx),
             Grid => self.set_layout(Layout::Grid, cx),
             Details => self.set_layout(Layout::Details, cx),
+            ListColumns => self.list_columns(window, cx),
+            SortFolder => self.folder_sort_options(window, cx),
             NewTab => self.add_tab(window, cx),
             CloseTab => self.close_tab(self.active, window, cx),
             ReopenTab => self.reopen_tab(window, cx),
@@ -627,6 +822,11 @@ impl Browser {
             }
             ShareSelection => self.open_selection_share(window, cx),
             ReceiveFiles => self.open_receive_share(window, cx),
+            Settings => self.open_settings(super::settings::Section::General, window, cx),
+            AppearanceSettings => {
+                self.open_settings(super::settings::Section::Appearance, window, cx)
+            }
+            KeyboardSettings => self.open_settings(super::settings::Section::Keyboard, window, cx),
             Dashboard => self.open_dashboard(window, cx),
             Activity => self.open_activity(window, cx),
             BatchRename => self.edit(Field::BatchRename, window, cx),
@@ -643,6 +843,22 @@ impl Browser {
             CopyToPane => self.transfer_to_pane(file_engine::TransferMode::Copy, cx),
             MoveToPane => self.transfer_to_pane(file_engine::TransferMode::Move, cx),
             ActivityActions => self.activity_actions(window, cx),
+            PlayVideo => {
+                if let Some(path) = self.selected_path() {
+                    self.open_video_tab(path, window, cx);
+                }
+            }
+            ImageGallery => self.open_gallery(window, cx),
+            EditInPane => self.open_editor(false, window, cx),
+            EditInTab => self.open_editor(true, window, cx),
+            ExternalTerminal => self.launch_terminal_window(cx),
+            TerminalTab => self.start_terminal_tab(window, cx),
+            TerminalBottom => {
+                self.show_synced_terminal(super::terminal::Placement::Bottom, window, cx)
+            }
+            TerminalRight => {
+                self.show_synced_terminal(super::terminal::Placement::Right, window, cx)
+            }
         }
     }
 
@@ -656,6 +872,11 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.palette_from_terminal = self
+            .tab()
+            .terminal
+            .as_ref()
+            .is_some_and(|terminal| terminal.read(cx).focus.is_focused(window));
         let entity = cx.weak_entity();
         let selection = if selection_only {
             let count = self.tab().selected_count();
@@ -706,18 +927,25 @@ impl Browser {
                     .disabled(!self.command_available(command))
                     .on_run(move |window, cx| {
                         let _ = target.update(cx, |browser, cx| {
-                            browser.focus.focus(window, cx);
+                            browser.focus_after_palette(window, cx);
                             if browser.command_available(command) {
-                                let id = format!("{command:?}");
-                                browser.prefs.recent_commands.retain(|entry| *entry != id);
-                                browser.prefs.recent_commands.insert(0, id);
-                                browser.prefs.recent_commands.truncate(8);
-                                browser.schedule_preferences_save(cx);
+                                if browser.prefs.remember_commands {
+                                    let id = format!("{command:?}");
+                                    browser.prefs.recent_commands.retain(|entry| *entry != id);
+                                    browser.prefs.recent_commands.insert(0, id);
+                                    browser.prefs.recent_commands.truncate(8);
+                                    browser.schedule_preferences_save(cx);
+                                }
                                 browser.run_command(command, window, cx);
                             }
                         });
                     });
-                if !spec.shortcut.is_empty() {
+                if let Some(key) = command
+                    .shortcut_id()
+                    .and_then(|id| self.prefs.shortcuts.get(id))
+                {
+                    item = item.shortcut(key.clone());
+                } else if !spec.shortcut.is_empty() {
                     item = item.shortcut(spec.shortcut);
                 }
                 if let Some(icon) = command.icon() {
@@ -754,8 +982,7 @@ impl Browser {
                         .keywords([path.to_string_lossy().into_owned()])
                         .on_run(move |window, cx| {
                             let _ = target.update(cx, |browser, cx| {
-                                browser.focus.focus(window, cx);
-                                browser.navigate(path.clone(), Navigation::Push, cx);
+                                browser.dashboard_go(path.clone(), window, cx);
                             });
                         }),
                 );
@@ -774,8 +1001,7 @@ impl Browser {
                         .keywords([bookmark.group.clone(), path.to_string_lossy().into_owned()])
                         .on_run(move |window, cx| {
                             let _ = target.update(cx, |browser, cx| {
-                                browser.focus.focus(window, cx);
-                                browser.navigate(path.clone(), Navigation::Push, cx);
+                                browser.dashboard_go(path.clone(), window, cx);
                             });
                         }),
                 );
@@ -790,13 +1016,23 @@ impl Browser {
                     .to_string_lossy();
                 categories.push(Category::Tabs);
                 items.push(
-                    CommandItem::new(format!("Tab {}  ·  {name}", index + 1))
-                        .subtitle(tab.path.to_string_lossy().into_owned())
-                        .keywords([tab.path.to_string_lossy().into_owned()])
-                        .on_run(move |window, cx| {
-                            let _ = target
-                                .update(cx, |browser, cx| browser.activate_tab(index, window, cx));
-                        }),
+                    CommandItem::new(format!(
+                        "Tab {}  ·  {}",
+                        index + 1,
+                        if tab.terminal_only {
+                            "Terminal"
+                        } else if let Some(media) = &tab.media {
+                            media.title()
+                        } else {
+                            &name
+                        }
+                    ))
+                    .subtitle(tab.path.to_string_lossy().into_owned())
+                    .keywords([tab.path.to_string_lossy().into_owned()])
+                    .on_run(move |window, cx| {
+                        let _ = target
+                            .update(cx, |browser, cx| browser.activate_tab(index, window, cx));
+                    }),
                 );
             }
             scopes = Some((commands_end, folders_end));
@@ -815,34 +1051,87 @@ impl Browser {
 
     pub(crate) fn show_key_help(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = cx.weak_entity();
+        let key = |id, default| self.shortcut_hint(id, default);
         let entries = [
-            ("Move selection", "h / j / k / l or arrows", None),
-            ("Move by half a page", "Ctrl+U / Ctrl+D", None),
-            ("First / last item", "gg / G", None),
-            ("Go to parent folder", "i / Alt+Up", Some(Parent)),
-            ("Open selected item", "o / Enter", Some(Open)),
-            ("Go back / forward", "H / L", None),
-            ("Go to Home", "gh", Some(Home)),
-            ("Go to Downloads", "gd", Some(Downloads)),
-            ("Filter this folder", "s or /", Some(Filter)),
-            ("Search names recursively", "f / Ctrl+F", Some(SearchNames)),
-            ("Fuzzy search", "Ctrl+Shift+P", Some(FuzzyFiles)),
-            ("Quick Look", "Space", Some(QuickLook)),
-            ("Copy file", "yy", Some(Copy)),
-            ("Paste file", "p", Some(Paste)),
-            ("Rename", "r / F2", Some(Rename)),
-            ("Move to Trash", "dd / Delete", Some(Trash)),
-            ("Jump to numbered tab", "Ctrl+1–9", None),
-            ("Cycle tabs", "Ctrl+Tab / Ctrl+Shift+Tab", None),
-            ("Open commands", "Ctrl+P / F1", None),
-            ("Open selection actions", "E / Shift+F10", None),
+            (
+                "Move selection",
+                format!(
+                    "{} / {} / {} / {} or arrows",
+                    key("left", "h"),
+                    key("down", "j"),
+                    key("up", "k"),
+                    key("right", "l")
+                ),
+                None,
+            ),
+            ("Move by half a page", "Ctrl+U / Ctrl+D".into(), None),
+            ("First / last item", "gg / G".into(), None),
+            (
+                "Go to parent folder",
+                format!("{} / Alt+Up", key("parent", "i")),
+                Some(Parent),
+            ),
+            ("Open selected item", "o / Enter".into(), Some(Open)),
+            ("Go back / forward", "H / L".into(), None),
+            ("Go to Home", "gh".into(), Some(Home)),
+            ("Go to Downloads", "gd".into(), Some(Downloads)),
+            (
+                "Filter this folder",
+                format!("{} / /", key("filter", "s")),
+                Some(Filter),
+            ),
+            (
+                "Search names recursively",
+                format!("{} / Ctrl+F", key("search", "f")),
+                Some(SearchNames),
+            ),
+            ("Fuzzy search", "Ctrl+Shift+P".into(), Some(FuzzyFiles)),
+            ("Quick Look", key("preview", "Space"), Some(QuickLook)),
+            ("Copy file", "yy".into(), Some(Copy)),
+            ("Paste file", "p".into(), Some(Paste)),
+            (
+                "Rename",
+                format!("r / {}", key("rename", "F2")),
+                Some(Rename),
+            ),
+            ("Move to Trash", "dd / Delete".into(), Some(Trash)),
+            ("Jump to numbered tab", "Ctrl+1–9".into(), None),
+            (
+                "Cycle tabs",
+                format!(
+                    "{} / {}",
+                    key("next_tab", "Ctrl+Tab"),
+                    key("previous_tab", "Ctrl+Shift+Tab")
+                ),
+                None,
+            ),
+            (
+                "Focus Files or synced terminal",
+                "Ctrl+Tab / Ctrl+Shift+F6".into(),
+                None,
+            ),
+            (
+                "Open commands",
+                format!("{} / F1", key("palette", "Ctrl+P")),
+                None,
+            ),
+            (
+                "Open selection actions",
+                format!("{} / Shift+F10", key("selection", "E")),
+                None,
+            ),
+            (
+                "Move up or down in palettes and menus",
+                "Shift+J down / Shift+K up".into(),
+                None,
+            ),
         ];
         let items = entries
             .into_iter()
             .map(|(label, shortcut, action)| {
                 let target = target.clone();
                 CommandItem::new(label)
-                    .keywords([shortcut])
+                    .keywords([shortcut.clone()])
                     .shortcut(shortcut)
                     .on_run(move |window, cx| {
                         let _ = target.update(cx, |browser, cx| {

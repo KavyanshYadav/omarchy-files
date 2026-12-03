@@ -16,6 +16,7 @@ pub struct SavedTab {
     pub selection: Option<OsString>,
     pub top_item: usize,
     pub details: bool,
+    pub sort: super::details::Sort,
 }
 
 #[derive(Default)]
@@ -54,6 +55,12 @@ impl SavedTab {
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or(0),
             details: value["details"].as_bool().unwrap_or(false),
+            sort: super::details::Sort {
+                column: super::details::SortColumn::from_key(
+                    value["sort"]["column"].as_str().unwrap_or_default(),
+                ),
+                descending: value["sort"]["descending"].as_bool().unwrap_or(false),
+            },
         })
     }
 
@@ -63,6 +70,7 @@ impl SavedTab {
             "selection": self.selection.as_deref().map(encode),
             "top_item": self.top_item,
             "details": self.details,
+            "sort": {"column": self.sort.column.key(), "descending": self.sort.descending},
         })
     }
 }

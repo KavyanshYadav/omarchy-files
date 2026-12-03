@@ -1,6 +1,7 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     env, fs, io,
     io::Write,
     os::unix::ffi::{OsStrExt, OsStringExt},
@@ -25,11 +26,22 @@ pub struct Preferences {
     pub left: f32,
     pub right: f32,
     pub grid_size: f32,
+    pub detail_columns: super::details::ColumnSettings,
     pub bookmarks: Vec<Bookmark>,
     pub groups: Vec<String>,
     pub collapsed: Vec<String>,
     pub recent: Vec<Recent>,
     pub recent_commands: Vec<String>,
+    pub start_dashboard: bool,
+    pub restore_tabs: bool,
+    pub details_by_default: bool,
+    pub preview_at_start: bool,
+    pub animations: bool,
+    pub theme_mode: super::theme::ThemeMode,
+    pub system_icons: bool,
+    pub remember_commands: bool,
+    pub share_minutes: u64,
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 impl Default for Preferences {
@@ -38,11 +50,22 @@ impl Default for Preferences {
             left: 186.,
             right: 304.,
             grid_size: 144.,
+            detail_columns: super::details::ColumnSettings::default(),
             bookmarks: Vec::new(),
             groups: vec!["Favorites".into()],
             collapsed: Vec::new(),
             recent: Vec::new(),
             recent_commands: Vec::new(),
+            start_dashboard: true,
+            restore_tabs: true,
+            details_by_default: false,
+            preview_at_start: false,
+            animations: true,
+            theme_mode: super::theme::ThemeMode::System,
+            system_icons: true,
+            remember_commands: true,
+            share_minutes: 120,
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -74,6 +97,15 @@ impl Preferences {
         }
         if let Some(size) = value["grid_size"].as_f64() {
             prefs.grid_size = (size as f32).clamp(100., 240.);
+        }
+        for (index, column) in super::details::SortColumn::EXTRA.into_iter().enumerate() {
+            let settings = &value["detail_columns"][column.key()];
+            if let Some(width) = settings["width"].as_f64() {
+                prefs.detail_columns.width[index] = (width as f32).clamp(column.minimum(), 420.);
+            }
+            if let Some(shown) = settings["shown"].as_bool() {
+                prefs.detail_columns.shown[index] = shown;
+            }
         }
         if let Some(bookmarks) = value["bookmarks"].as_array() {
             prefs.bookmarks = bookmarks
@@ -128,6 +160,40 @@ impl Preferences {
             .take(8)
             .map(str::to_owned)
             .collect();
+        prefs.start_dashboard = value["start_dashboard"]
+            .as_bool()
+            .unwrap_or(prefs.start_dashboard);
+        prefs.restore_tabs = value["restore_tabs"]
+            .as_bool()
+            .unwrap_or(prefs.restore_tabs);
+        prefs.details_by_default = value["details_by_default"]
+            .as_bool()
+            .unwrap_or(prefs.details_by_default);
+        prefs.preview_at_start = value["preview_at_start"]
+            .as_bool()
+            .unwrap_or(prefs.preview_at_start);
+        prefs.animations = value["animations"].as_bool().unwrap_or(prefs.animations);
+        prefs.theme_mode =
+            super::theme::ThemeMode::parse(value["theme_mode"].as_str().unwrap_or_default());
+        prefs.system_icons = value["system_icons"]
+            .as_bool()
+            .unwrap_or(prefs.system_icons);
+        prefs.remember_commands = value["remember_commands"]
+            .as_bool()
+            .unwrap_or(prefs.remember_commands);
+        if !prefs.remember_commands {
+            prefs.recent_commands.clear();
+        }
+        prefs.share_minutes = value["share_minutes"]
+            .as_u64()
+            .filter(|minutes| [15, 120, 240].contains(minutes))
+            .unwrap_or(prefs.share_minutes);
+        if let Some(shortcuts) = value["shortcuts"].as_object() {
+            prefs.shortcuts = shortcuts
+                .iter()
+                .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
+                .collect();
+        }
         for bookmark in &prefs.bookmarks {
             if !prefs.groups.contains(&bookmark.group) {
                 prefs.groups.push(bookmark.group.clone());
@@ -164,9 +230,18 @@ impl Preferences {
                 })
             })
             .collect();
+        let detail_columns = super::details::SortColumn::EXTRA.into_iter().enumerate().map(|(index, column)| {
+            (column.key(), json!({"width": self.detail_columns.width[index], "shown": self.detail_columns.shown[index]}))
+        }).collect::<BTreeMap<_, _>>();
         let bytes = serde_json::to_vec_pretty(&json!({
             "left": self.left, "right": self.right, "grid_size": self.grid_size, "bookmarks": bookmarks,
-            "groups": self.groups, "collapsed": self.collapsed, "recent": recent, "recent_commands": self.recent_commands
+            "groups": self.groups, "collapsed": self.collapsed, "recent": recent, "recent_commands": self.recent_commands,
+            "detail_columns": detail_columns,
+            "start_dashboard": self.start_dashboard, "restore_tabs": self.restore_tabs,
+            "details_by_default": self.details_by_default, "preview_at_start": self.preview_at_start,
+            "animations": self.animations, "remember_commands": self.remember_commands,
+            "theme_mode": self.theme_mode.key(), "system_icons": self.system_icons,
+            "share_minutes": self.share_minutes, "shortcuts": self.shortcuts
         }))?;
         let temporary = parent.join(format!(".preferences-{}", std::process::id()));
         let mut file = fs::OpenOptions::new()

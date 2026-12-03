@@ -182,7 +182,11 @@ impl Browser {
     ) {
         self.close_lan_settings(cx);
         self.close_dashboard(window, cx);
-        self.navigate(path, Navigation::Push, cx);
+        if self.tab().terminal_only || self.tab().media.is_some() {
+            self.add_tab_at(path, window, cx);
+        } else {
+            self.navigate(path, Navigation::Push, cx);
+        }
     }
 
     pub fn dashboard_page(&self, width: f32, cx: &mut Context<Self>) -> AnyElement {

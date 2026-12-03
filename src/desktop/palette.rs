@@ -112,6 +112,7 @@ pub struct Palette {
     recent: Vec<usize>,
     selection: Option<SharedString>,
     show_groups: bool,
+    animations: bool,
     _subscription: Subscription,
 }
 
@@ -122,6 +123,8 @@ impl Palette {
         cx.bind_keys([
             KeyBinding::new("down", Next, Some("FilesPalette > Input")),
             KeyBinding::new("up", Previous, Some("FilesPalette > Input")),
+            KeyBinding::new("shift-k", Previous, Some("FilesPalette > Input")),
+            KeyBinding::new("shift-j", Next, Some("FilesPalette > Input")),
             KeyBinding::new("enter", Run, Some("FilesPalette > Input")),
             KeyBinding::new("escape", Dismiss, Some("FilesPalette > Input")),
         ]);
@@ -146,8 +149,14 @@ impl Palette {
             recent: Vec::new(),
             selection: None,
             show_groups: false,
+            animations: true,
             _subscription: subscription,
         }
+    }
+
+    pub fn set_animations(&mut self, animations: bool, cx: &mut Context<Self>) {
+        self.animations = animations;
+        cx.notify();
     }
 
     pub fn set_items(&mut self, items: Vec<CommandItem>, cx: &mut Context<Self>) {
@@ -393,6 +402,7 @@ impl Render for Palette {
             })
             .collect::<Vec<_>>();
         let query = self.query.clone();
+        let animations = self.animations;
         deferred(
             div()
                 .id("palette-backdrop")
@@ -525,8 +535,10 @@ impl Render for Palette {
                         })
                         .with_animation(
                             "palette-appearance",
-                            Animation::new(Duration::from_millis(140)),
-                            |el, progress| el.opacity(0.8 + progress * 0.2),
+                            Animation::new(Duration::from_millis(if animations { 140 } else { 1 })),
+                            move |el, progress| {
+                                el.opacity(if animations { 0.8 + progress * 0.2 } else { 1. })
+                            },
                         ),
                 ),
         )

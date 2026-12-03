@@ -2,14 +2,21 @@ mod activity;
 mod browser;
 mod commands;
 mod dashboard;
+mod details;
+mod downloads;
+mod editor;
+mod keymap;
 mod lan;
 mod locations;
+mod media;
 mod palette;
 mod preferences;
 mod recovery;
 mod selection;
 mod session;
+mod settings;
 mod split;
+mod terminal;
 mod theme;
 mod utilities;
 mod view;
@@ -25,7 +32,9 @@ fn main() -> io::Result<()> {
         .map(PathBuf::from)
         .unwrap_or(env::current_dir()?);
     let requested = env::args_os().nth(1).map(PathBuf::from);
-    let start_on_dashboard = requested.is_none();
+    let restore_session = requested.is_none();
+    let prefs = preferences::Preferences::load();
+    let start_on_dashboard = restore_session && prefs.start_dashboard;
     let initial = requested.unwrap_or_else(|| home.clone());
     let engine = Engine::new()?;
 
@@ -33,8 +42,10 @@ fn main() -> io::Result<()> {
         .with_assets(gpuikit::assets())
         .run(move |cx: &mut App| {
             gpuikit::init(cx);
-            theme::start(cx);
+            theme::start(cx, prefs.theme_mode, prefs.system_icons);
             Browser::bind_keys(cx);
+            keymap::remember_defaults(cx);
+            keymap::apply(&prefs.shortcuts, cx);
             let bounds = Bounds::centered(None, size(px(1120.), px(720.)), cx);
             let window = cx.open_window(
                 WindowOptions {
@@ -48,16 +59,18 @@ fn main() -> io::Result<()> {
                     window.set_window_title("Files");
                     let browser = cx.new(|cx| {
                         let mut browser =
-                            Browser::new(engine, home, initial, start_on_dashboard, window, cx);
+                            Browser::new(engine, home, initial, restore_session, prefs, window, cx);
                         if start_on_dashboard {
                             browser.open_dashboard(window, cx);
                         }
                         browser
                     });
                     let weak = browser.downgrade();
-                    window.on_window_should_close(cx, move |_, cx| {
-                        let _ = weak.update(cx, |browser, _| browser.save_session());
-                        true
+                    window.on_window_should_close(cx, move |window, cx| {
+                        weak.update(cx, |browser, cx| {
+                            browser.allow_editor_window_close(window, cx)
+                        })
+                        .unwrap_or(true)
                     });
                     browser
                 },
