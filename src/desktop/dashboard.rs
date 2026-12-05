@@ -10,7 +10,7 @@ use gpui::{
 use gpuikit::{DefaultIcons as Icons, elements::button::button};
 
 use super::{
-    browser::{Browser, DashboardDismiss, Navigation},
+    browser::{Browser, DashboardDismiss, KeyHelp, Navigation},
     preferences::Recent,
     theme::DesktopStyle,
 };
@@ -354,6 +354,9 @@ impl Browser {
             .key_context("Dashboard")
             .on_action(cx.listener(|browser, _: &DashboardDismiss, window, cx| {
                 browser.close_dashboard(window, cx)
+            }))
+            .on_action(cx.listener(|browser, _: &KeyHelp, window, cx| {
+                browser.show_key_help(window, cx)
             }))
             .flex_1()
             .min_h_0()

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Omarchy Files</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <header>
+    <img src="icon.png" width="24" height="24" alt="">
+    <h1>Downloads</h1>
+    <button type="button" id="open">Open Files</button>
+  </header>
+  <main>
+    <form id="add">
+      <label for="url">Download link</label>
+      <div class="row">
+        <input id="url" type="url" required placeholder="https://">
+        <button class="primary" type="submit">Add</button>
+      </div>
+      <button type="button" id="use-tab">Use current tab link</button>
+    </form>
+    <label class="capture">
+      <input type="checkbox" id="capture">
+      <span><strong>Capture browser downloads</strong><small>Ask where to save eligible downloads in the Files app.</small></span>
+    </label>
+    <p id="notice" role="status" hidden></p>
+    <ul id="queue" aria-label="Hydra download queue"></ul>
+  </main>
+</body>
+</html>

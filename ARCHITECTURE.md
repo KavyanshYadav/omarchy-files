@@ -73,6 +73,14 @@ Use libarchive or bsdtar as the first archive adapter and evaluate 7-Zip for for
 
 Trusted Rust callbacks remain useful for built-ins. For third-party plugins, prototype a versioned out-of-process protocol with scoped input handles and staged output access. Use an actual sandbox before treating an untrusted plugin as isolated. Evaluate Wasm for pure extensions and OS isolation for helpers that need native tools. Grant network access separately from local file access. Keep credential and archive-password values out of logs and the job journal.
 
+## Downloads
+
+The desktop binary links Hydra's `hya-ffi` library at the pinned `v1.2.0` source revision. Files launches the same binary as a per-user worker when the Downloads tab requests it. The worker owns the Hydra runtime, queue, and snapshots. The GUI sends commands and reads progress through a Unix socket in the private XDG state directory. Active transfers keep running when the window closes. A restarted worker restores interrupted jobs in the paused state.
+
+Hydra writes into a job-specific directory on the destination filesystem. The worker publishes verified output with a no-replace rename. If another file claims the destination during a transfer, the completed download stays staged for another save attempt. Hydra's private queue can contain complete source URLs so they can be reused on resume.
+
+The browser extension connects through an allowlisted native messaging host. It reads the same appearance preferences as the desktop and uses the same Hydra queue. Automatic capture pauses an eligible browser download and opens a Files window to confirm the name and destination. After confirmation, Hydra validates the transfer in a staging directory before the extension cancels the browser copy. Dismissing the dialog or failing verification resumes the browser download. Trays use StatusNotifierItem on the session bus. Desktop launches relay activation through a private Unix socket so opening Downloads from the browser reuses a running instance.
+
 ## Persistence and Linux integration
 
 Use XDG directories for settings, session state, and disposable caches. Start with a versioned settings file for preferences and a transactional store for sessions and job history when durable recovery lands. SQLite is the proposed store. Encode UNIX paths losslessly across persistence and any plugin protocol. Keep index data and thumbnails independently rebuildable.

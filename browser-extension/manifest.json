@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Omarchy Files",
+  "version": "0.2.0",
+  "description": "Send browser downloads to the Hydra queue in Omarchy Files.",
+  "permissions": [
+    "downloads",
+    "storage",
+    "contextMenus",
+    "nativeMessaging",
+    "activeTab"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "Omarchy Files",
+    "default_popup": "popup.html",
+    "default_icon": "icon.png"
+  },
+  "icons": {
+    "32": "icon.png",
+    "128": "icon.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvAEuH8iETiKeRkRUO0AGHzadOuQVsFHa5tIUSB11K9XHTmV2e70yOuoWijZmChqFLPXZOMN+ew0DwIM47lAKXEMKDSlSizKmG55tiNAWjMv2BxDPH43mOtq93Pq0vsMHYeyLkpWDxfZkFWMd5sPXuGqVyP2AR510Kq9fqOEGSpb8AbqRyHU9q1osOoKNsI5jwENCn1srMLZ1ZuBjDdB6Y6FN/KvSej3DDaB+ABM4hX2rm8UN7sFuxiNw9h/QHgLrwhug9y3dllowIiidw7adcKa1BaZ0zq4/YOtBnau9+rO9FsrcfSvQrZ2ThxopzQCwJ1qJjKEnBjM+/G8F2vxofQIDAQAB",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "downloads@omarchy-files.local",
+      "strict_min_version": "121.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}

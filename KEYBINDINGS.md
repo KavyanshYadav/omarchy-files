@@ -4,21 +4,22 @@ Open **Settings → Keyboard** to remap the primary shortcuts listed there. Chan
 
 Vim keys apply while the file view has focus. Text fields and the command palette accept normal text editing. Press Escape to dismiss the active popup or leave search.
 
+From the dashboard, `g` opens locations, `t` opens tabs, `x` opens the synced terminal, `X` opens a terminal tab, and `s` or `f` opens folder search. Ctrl+P opens the command palette.
+
 | Task | Vim-style key | Other key |
 |---|---|---|
 | Move the selection | `h` / `j` / `k` / `l` | Arrow keys |
 | Go to the parent folder | `i` | Alt+Up |
 | Open the selected item | `o` | Enter |
 | Open a file with its default app | | Ctrl+Enter |
-| Jump to first / last item | `gg` / `G` | Home / End |
+| Jump to first / last item | `G` for last | Home / End |
 | Move by half a page | Ctrl+U / Ctrl+D | PageUp / PageDown |
-| Go to Home / Downloads | `gh` / `gd` | |
+| Open places, saved folders, and recent folders | `g` | |
 | Quick Look | | Space |
 | Filter the current folder | `s` / `/` | Ctrl+Alt+F |
 | Search filenames recursively | `f` | Ctrl+F |
 | Search file contents recursively | | Ctrl+Shift+F |
 | Fuzzy search filenames in the current folder | | Ctrl+Shift+P |
-| Edit the folder path | | Ctrl+L |
 | Go back / forward | `H` / `L` | Alt+Left / Alt+Right |
 | Copy / paste a file inside Files | `yy` / `p` | Ctrl+C / Ctrl+V |
 | Copy absolute path to the system clipboard | | Ctrl+Shift+C |
@@ -37,9 +38,10 @@ Vim keys apply while the file view has focus. Text fields and the command palett
 | Open actions for the selection | `e` / `E` | Shift+F10 |
 | New / close / reopen tab | | Ctrl+T / Ctrl+W / Ctrl+Shift+T |
 | Jump directly to tab 1–9 | | Ctrl+1–9 |
-| Next / previous tab | | Ctrl+Tab / Ctrl+Shift+Tab |
-| Toggle the synced terminal | | Ctrl + backtick |
-| Open a standalone terminal tab | | Ctrl + Shift + backtick |
+| Open the tab switcher | `t` | |
+| Next / previous tab | | Ctrl+L / Ctrl+H |
+| Toggle the synced terminal | `x` | Ctrl + backtick |
+| Open a standalone terminal tab | `X` | Ctrl + Shift + backtick |
 | Switch focus between Files and a synced terminal | | Ctrl+Tab or Ctrl+Shift+F6 |
 | Close the active tab from an embedded terminal | | Ctrl + Shift + W |
 
@@ -86,6 +88,6 @@ Use Ctrl+Shift+F7 to switch between Files and a Neovim pane. Ctrl+Tab also switc
 
 ## Download manager
 
-Use **Download manager** in the sidebar or **Download link here** in the command palette. Paste one link per line, choose a provider and destination, and press Ctrl+Enter to submit. Tab moves between the provider, form, and visible queue controls. **Reveal in Files** opens the containing folder and selects the completed output.
+Use **Download manager** in the sidebar or **Download link here** in the command palette. Paste one link per line, choose a destination, and press Ctrl+Enter to submit. Put mirrors for the same file on one line separated by `|`. You can enter an expected SHA-256 for a single download. Hydra keeps active downloads running in the background when Files closes. Tab moves between the form and queue controls. **Reveal in Files** opens the containing folder and selects the completed output.
 
 Hover over an image entry to see a floating preview. Move away to dismiss it or use Space to open Quick Look.

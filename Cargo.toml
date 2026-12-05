@@ -12,7 +12,7 @@ nucleo-matcher = "0.3"
 serde_json = "1"
 
 [features]
-desktop = ["dep:gpui", "dep:gpui_platform", "dep:gpuikit", "dep:toml", "dep:async-channel", "dep:image", "dep:portable-pty", "dep:vt100", "dep:tempfile", "dep:libloading", "dep:url", "dep:chrono"]
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:gpuikit", "dep:toml", "dep:async-channel", "dep:image", "dep:portable-pty", "dep:vt100", "dep:tempfile", "dep:libloading", "dep:url", "dep:chrono", "dep:hydra", "dep:serde", "dep:percent-encoding", "dep:ksni"]
 
 [dependencies.image]
 version = "0.25.10"
@@ -70,4 +70,25 @@ optional = true
 
 [dependencies.chrono]
 version = "0.4"
+optional = true
+
+[dependencies.hydra]
+package = "hya-ffi"
+git = "https://github.com/ja7ad/hydra.git"
+rev = "d5a8cfa18f8ef47aa3d5537cccc6595b4eca3275"
+optional = true
+
+[dependencies.serde]
+version = "1"
+features = ["derive"]
+optional = true
+
+[dependencies.percent-encoding]
+version = "2"
+optional = true
+
+[dependencies.ksni]
+version = "0.3"
+default-features = false
+features = ["async-io", "blocking"]
 optional = true

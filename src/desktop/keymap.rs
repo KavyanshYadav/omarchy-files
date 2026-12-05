@@ -62,11 +62,11 @@ pub(crate) const SHORTCUTS: &[Shortcut] = &[
     shortcut!("right", "Move right", "l", Right, "FileContents"),
     shortcut!("preview", "Quick Look", "space", QuickLook, "FileContents"),
     shortcut!("new_tab", "New tab", "ctrl-t", NewTab, "Files"),
-    shortcut!("next_tab", "Next tab", "ctrl-tab", NextTab, "Files"),
+    shortcut!("next_tab", "Next tab", "ctrl-l", NextTab, "Files"),
     shortcut!(
         "previous_tab",
         "Previous tab",
-        "ctrl-shift-tab",
+        "ctrl-h",
         PreviousTab,
         "Files"
     ),

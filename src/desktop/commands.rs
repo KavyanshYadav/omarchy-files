@@ -204,7 +204,7 @@ const COMMANDS: &[Spec] = &[
     spec(
         DownloadManager,
         "Open download manager",
-        "downloads transfers surge aria2 ab",
+        "downloads transfers hydra queue",
         "",
         0,
     ),
@@ -554,7 +554,7 @@ const COMMANDS: &[Spec] = &[
         Address,
         "Go to path…",
         "location address directory",
-        "Ctrl+L",
+        "",
         0,
     ),
     spec(Parent, "Go to parent folder", "up cd ..", "Alt+Up", 0),
@@ -566,8 +566,8 @@ const COMMANDS: &[Spec] = &[
         "Alt+Right",
         0,
     ),
-    spec(Home, "Go to Home", "place bookmark", "g h", 0),
-    spec(Downloads, "Go to Downloads", "place bookmark", "g d", 0),
+    spec(Home, "Go to Home", "place bookmark", "", 0),
+    spec(Downloads, "Go to Downloads", "place bookmark", "", 0),
     spec(Refresh, "Refresh folder", "reload rescan", "Ctrl+R", 0),
     spec(Grid, "Show grid view", "icons layout view", "", 0),
     spec(Details, "Show details view", "list layout view", "", 0),
@@ -580,12 +580,12 @@ const COMMANDS: &[Spec] = &[
         "Ctrl+Shift+T",
         0,
     ),
-    spec(NextTab, "Switch to next tab", "cycle right", "Ctrl+Tab", 0),
+    spec(NextTab, "Switch to next tab", "cycle right", "Ctrl+L", 0),
     spec(
         PreviousTab,
         "Switch to previous tab",
         "cycle left",
-        "Ctrl+Shift+Tab",
+        "Ctrl+H",
         0,
     ),
 ];
@@ -607,6 +607,56 @@ const fn spec(
 }
 
 impl Browser {
+    pub(crate) fn open_locations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items = Vec::new();
+        let mut categories = Vec::new();
+        let target = cx.weak_entity();
+        for (name, path) in std::iter::once(("Home", &self.home))
+            .chain(self.places.iter().map(|(name, path)| (*name, path)))
+        {
+            let path = path.clone();
+            let target = target.clone();
+            categories.push(Category::Places);
+            items.push(CommandItem::new(name)
+                .subtitle(path.to_string_lossy().into_owned())
+                .keywords([path.to_string_lossy().into_owned()])
+                .on_run(move |window, cx| {
+                    let _ = target.update(cx, |browser, cx| browser.dashboard_go(path.clone(), window, cx));
+                }));
+        }
+        for bookmark in &self.prefs.bookmarks {
+            let path = bookmark.path.clone();
+            let target = target.clone();
+            let label = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+            categories.push(Category::Saved);
+            items.push(CommandItem::new(label)
+                .subtitle(format!("{}  ·  {}", bookmark.group, path.display()))
+                .keywords([bookmark.group.clone(), path.to_string_lossy().into_owned()])
+                .on_run(move |window, cx| {
+                    let _ = target.update(cx, |browser, cx| browser.dashboard_go(path.clone(), window, cx));
+                }));
+        }
+        for entry in self.prefs.recent.iter().filter(|entry| entry.directory) {
+            let path = entry.path.clone();
+            let target = target.clone();
+            let label = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+            categories.push(Category::RecentFolders);
+            items.push(CommandItem::new(label)
+                .subtitle(path.to_string_lossy().into_owned())
+                .keywords([path.to_string_lossy().into_owned()])
+                .on_run(move |window, cx| {
+                    let _ = target.update(cx, |browser, cx| browser.dashboard_go(path.clone(), window, cx));
+                }));
+        }
+        self.palette_from_terminal = false;
+        self.field = None;
+        self.menu = None;
+        self.palette.update(cx, |palette, cx| {
+            palette.set_catalog(items, categories, Vec::new(), None);
+            palette.open(window, cx);
+        });
+        cx.notify();
+    }
     fn command_available(&self, command: FileCommand) -> bool {
         if (self.tab().terminal_only || self.tab().media.is_some())
             && !matches!(

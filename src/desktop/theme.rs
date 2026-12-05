@@ -166,7 +166,7 @@ pub(crate) fn start(cx: &mut App, mode: ThemeMode, system_icons: bool) {
         fontconfig_mono().unwrap_or_else(|| desktop_font("monospace-font-name", "monospace"));
     let mut current = read_inputs(&roots, &icon_fallback);
     cx.set_global(Appearance {
-        system: style(&current, &font, &mono, &home),
+        system: style(&current, &font, &mono, &home, true),
         mode,
         system_icons,
     });
@@ -183,7 +183,7 @@ pub(crate) fn start(cx: &mut App, mode: ThemeMode, system_icons: bool) {
                 .spawn(async move {
                     let next = read_inputs(&paths, &fallback);
                     (next != last).then(|| {
-                        let style = style(&next, &font, &mono, &home);
+                        let style = style(&next, &font, &mono, &home, true);
                         (next, style)
                     })
                 })
@@ -200,6 +200,31 @@ pub(crate) fn start(cx: &mut App, mode: ThemeMode, system_icons: bool) {
         }
     })
     .detach();
+}
+
+pub(crate) fn browser_palette() -> serde_json::Value {
+    let home = env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let state = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local/state"));
+    let roots = [
+        state.join("omarchy/current/theme"),
+        home.join(".config/omarchy/current/theme"),
+    ];
+    let prefs = crate::preferences::Preferences::load();
+    let style = Appearance {
+        system: style(&read_inputs(&roots, ""), "", "", &home, false),
+        mode: prefs.theme_mode,
+        system_icons: false,
+    }
+    .resolved();
+    let hex = |color| format!("#{color:06x}");
+    serde_json::json!({
+        "dark": style.dark, "surface": hex(style.surface), "rail": hex(style.rail),
+        "ink": hex(style.ink), "muted": hex(style.muted), "line": hex(style.line),
+        "accent": hex(style.accent), "selected": hex(style.selected),
+        "hover": hex(style.hover), "error": hex(style.error),
+    })
 }
 
 fn install(cx: &mut App, style: DesktopStyle) {
@@ -282,7 +307,7 @@ fn read_inputs(roots: &[PathBuf], fallback: &str) -> Inputs {
     }
 }
 
-fn style(inputs: &Inputs, font: &str, mono: &str, home: &Path) -> DesktopStyle {
+fn style(inputs: &Inputs, font: &str, mono: &str, home: &Path, with_icons: bool) -> DesktopStyle {
     let colors = inputs.colors.parse::<toml::Table>().unwrap_or_default();
     let color = |name: &str| {
         let hex = colors.get(name)?.as_str()?.trim_start_matches('#');
@@ -312,7 +337,11 @@ fn style(inputs: &Inputs, font: &str, mono: &str, home: &Path) -> DesktopStyle {
         error: color("red").unwrap_or(accent),
         font: font.into(),
         mono: mono.into(),
-        icons: Arc::new(load_icons(home, &inputs.icon_theme)),
+        icons: Arc::new(if with_icons {
+            load_icons(home, &inputs.icon_theme)
+        } else {
+            HashMap::new()
+        }),
     }
 }
 

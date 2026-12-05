@@ -42,6 +42,8 @@ actions!(
         FocusEditor,
         CloseEditor,
         NextTab,
+        TabSwitcher,
+        LocationSwitcher,
         PreviousTab,
         Back,
         Forward,
@@ -738,7 +740,8 @@ impl Browser {
             KeyBinding::new("alt-right", Forward, Some("Files")),
             KeyBinding::new("alt-up", Parent, Some("Files")),
             KeyBinding::new("ctrl-r", Refresh, Some("Files")),
-            KeyBinding::new("ctrl-l", Address, Some("Files")),
+            KeyBinding::new("ctrl-h", PreviousTab, Some("Files")),
+            KeyBinding::new("ctrl-l", NextTab, Some("Files")),
             KeyBinding::new("ctrl-f", SearchNames, Some("Files")),
             KeyBinding::new("ctrl-shift-f", SearchText, Some("Files")),
             KeyBinding::new("ctrl-alt-f", Filter, Some("Files")),
@@ -753,6 +756,19 @@ impl Browser {
             KeyBinding::new("ctrl-`", ToggleTerminal, Some("Files")),
             KeyBinding::new("ctrl-shift-`", NewTerminalTab, Some("Files")),
             KeyBinding::new("ctrl-shift-f6", FocusTerminal, Some("Files")),
+            KeyBinding::new("t", TabSwitcher, Some("FileContents")),
+            KeyBinding::new("g", LocationSwitcher, Some("FileContents")),
+            KeyBinding::new("x", ToggleTerminal, Some("FileContents")),
+            KeyBinding::new("shift-x", NewTerminalTab, Some("FileContents")),
+            KeyBinding::new("t", TabSwitcher, Some("Dashboard")),
+            KeyBinding::new("g", LocationSwitcher, Some("Dashboard")),
+            KeyBinding::new("x", ToggleTerminal, Some("Dashboard")),
+            KeyBinding::new("shift-x", NewTerminalTab, Some("Dashboard")),
+            KeyBinding::new("s", Filter, Some("Dashboard")),
+            KeyBinding::new("/", Filter, Some("Dashboard")),
+            KeyBinding::new("f", SearchNames, Some("Dashboard")),
+            KeyBinding::new("shift-/", KeyHelp, Some("Dashboard")),
+            KeyBinding::new("?", KeyHelp, Some("Dashboard")),
             KeyBinding::new("space", ToggleVideo, Some("VideoPanel")),
             KeyBinding::new("left", SeekVideoBack, Some("VideoPanel")),
             KeyBinding::new("right", SeekVideoForward, Some("VideoPanel")),
@@ -798,10 +814,7 @@ impl Browser {
             KeyBinding::new("k", Up, Some("FileContents")),
             KeyBinding::new("l", Right, Some("FileContents")),
             KeyBinding::new("o", Open, Some("FileContents")),
-            KeyBinding::new("g g", First, Some("FileContents")),
             KeyBinding::new("shift-g", Last, Some("FileContents")),
-            KeyBinding::new("g h", GoHome, Some("FileContents")),
-            KeyBinding::new("g d", GoDownloads, Some("FileContents")),
             KeyBinding::new("/", Filter, Some("FileContents")),
             KeyBinding::new("s", Filter, Some("FileContents")),
             KeyBinding::new("shift-/", KeyHelp, Some("FileContents")),
@@ -1337,7 +1350,9 @@ impl Browser {
     }
 
     pub(crate) fn focus_after_palette(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if matches!(self.tab().media, Some(super::media::TabMedia::Editor))
+        if self.dashboard_open {
+            self.dashboard_focus.focus(window, cx);
+        } else if matches!(self.tab().media, Some(super::media::TabMedia::Editor))
             && let Some(editor) = &self.tab().editor
         {
             editor.terminal.read(cx).focus.clone().focus(window, cx);
@@ -1583,6 +1598,10 @@ impl Browser {
 
     pub(crate) fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab().terminal_only || self.tab().media.is_some() {
+            return;
+        }
+        if self.dashboard_open {
+            self.show_synced_terminal(self.tab().terminal_placement, window, cx);
             return;
         }
         if self.tab().terminal.is_some() {

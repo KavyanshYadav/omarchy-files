@@ -166,6 +166,13 @@ impl Render for Browser {
             .on_action(cx.listener(|this, _: &FocusTerminal, window, cx| {
                 this.focus_terminal_or_files(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &TabSwitcher, window, cx| {
+                this.open_palette(window, cx);
+                this.palette.update(cx, |palette, cx| palette.show_tabs(cx));
+            }))
+            .on_action(cx.listener(|this, _: &LocationSwitcher, window, cx| {
+                this.open_locations(window, cx);
+            }))
             .on_action(
                 cx.listener(|this, _: &ToggleTerminal, window, cx| {
                     this.toggle_terminal(window, cx)

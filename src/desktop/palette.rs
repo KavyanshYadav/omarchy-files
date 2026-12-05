@@ -35,6 +35,7 @@ pub(crate) enum Category {
     Trash,
     Places,
     Saved,
+    RecentFolders,
     Tabs,
 }
 
@@ -54,6 +55,7 @@ impl Category {
             Self::Trash => "Trash",
             Self::Places => "Places",
             Self::Saved => "Saved folders",
+            Self::RecentFolders => "Recent folders",
             Self::Tabs => "Open tabs",
         }
     }
@@ -73,6 +75,7 @@ impl Category {
             Self::Trash => Icons::trash(),
             Self::Places => Icons::archive(),
             Self::Saved => Icons::star(),
+            Self::RecentFolders => Icons::archive(),
             Self::Tabs => Icons::layers(),
         }
     }
@@ -192,6 +195,12 @@ impl Palette {
             .update(cx, |query, cx| query.set_content_silent("", cx));
         self.rematch(cx);
         self.query.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn show_tabs(&mut self, cx: &mut Context<Self>) {
+        self.query.update(cx, |query, cx| query.set_content_silent("t ", cx));
+        self.rematch(cx);
         cx.notify();
     }
 
